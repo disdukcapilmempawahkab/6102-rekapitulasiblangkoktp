@@ -1,0 +1,481 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny baseline
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL PRIMITIVES & IDENTITY HELPERS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function callerEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email.lower() == 'disdukcapilmempawahkab@gmail.com';
+    }
+
+    function hasUidAdminDoc() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function hasInviteDoc() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/staff_invites/$(callerEmailKey()));
+    }
+
+    function callerInvite() {
+      return get(/databases/$(database)/documents/staff_invites/$(callerEmailKey())).data;
+    }
+
+    function isActiveInviteRole(targetRole) {
+      return hasInviteDoc()
+        && callerInvite().active == true
+        && callerInvite().role == targetRole;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || hasUidAdminDoc()
+        || isActiveInviteRole('admin');
+    }
+
+    function isPetugasOrAdmin() {
+      return isAdmin() || isActiveInviteRole('petugas_gudang');
+    }
+
+    function isStaffOrAdmin() {
+      return isPetugasOrAdmin() || isActiveInviteRole('operator');
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS (Synchronized with firebase-blueprint.json)
+    // =========================================================================
+    function isValidAppConfig(data) {
+      return data.keys().hasAll([
+          'googleSheetUrl', 'kopPemerintah', 'namaInstansi', 'alamatInstansi',
+          'kontakInstansi', 'jabatanKepalaDinas', 'namaKepalaDinas',
+          'pangkatKepalaDinas', 'nipKepalaDinas', 'tampilkanPengelolaDiPdf',
+          'jabatanPengelolaBlangko', 'namaPengelolaBlangko',
+          'pangkatPengelolaBlangko', 'nipPengelolaBlangko',
+          'ambangBatasMeja', 'ambangBatasGudang', 'isSampleMode',
+          'isPublic', 'updatedAt', 'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'googleSheetUrl', 'lastSyncedAt', 'kopPemerintah', 'namaInstansi',
+          'alamatInstansi', 'kontakInstansi', 'logoDataUrl',
+          'jabatanKepalaDinas', 'namaKepalaDinas', 'pangkatKepalaDinas',
+          'nipKepalaDinas', 'tampilkanPengelolaDiPdf',
+          'jabatanPengelolaBlangko', 'namaPengelolaBlangko',
+          'pangkatPengelolaBlangko', 'nipPengelolaBlangko',
+          'ambangBatasMeja', 'ambangBatasGudang', 'isSampleMode',
+          'isPublic', 'updatedAt', 'updatedByUid'
+        ])
+        && isValidStr(data.googleSheetUrl, 0, 1000)
+        && (!('lastSyncedAt' in data) || data.lastSyncedAt == null || isValidStr(data.lastSyncedAt, 0, 80))
+        && isValidStr(data.kopPemerintah, 0, 150)
+        && isValidStr(data.namaInstansi, 0, 150)
+        && isValidStr(data.alamatInstansi, 0, 250)
+        && isValidStr(data.kontakInstansi, 0, 250)
+        && (!('logoDataUrl' in data) || data.logoDataUrl == null || isValidStr(data.logoDataUrl, 0, 250000))
+        && isValidStr(data.jabatanKepalaDinas, 0, 200)
+        && isValidStr(data.namaKepalaDinas, 0, 150)
+        && isValidStr(data.pangkatKepalaDinas, 0, 150)
+        && isValidStr(data.nipKepalaDinas, 0, 80)
+        && data.tampilkanPengelolaDiPdf is bool
+        && isValidStr(data.jabatanPengelolaBlangko, 0, 200)
+        && isValidStr(data.namaPengelolaBlangko, 0, 150)
+        && isValidStr(data.pangkatPengelolaBlangko, 0, 150)
+        && isValidStr(data.nipPengelolaBlangko, 0, 80)
+        && data.ambangBatasMeja is int && data.ambangBatasMeja >= 1 && data.ambangBatasMeja <= 100000
+        && data.ambangBatasGudang is int && data.ambangBatasGudang >= 1 && data.ambangBatasGudang <= 10000000
+        && data.isSampleMode is bool
+        && data.isPublic is bool && data.isPublic == true
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && isValidStr(data.updatedByUid, 1, 128) && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'role', 'operatorNama',
+          'active', 'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'role', 'operatorNama',
+          'active', 'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && isValidStr(data.email, 3, 160)
+        && isValidStr(data.displayName, 0, 120)
+        && data.role in ['admin', 'petugas_gudang', 'operator']
+        && isValidStr(data.operatorNama, 0, 120)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && isValidStr(data.updatedByUid, 1, 128) && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidStr(data.email, 3, 160)
+        && isValidStr(data.displayName, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidGrant(data) {
+      return data.keys().hasAll([
+          'tanggal', 'sumber', 'nomorBeritaAcara', 'jumlah', 'catatan',
+          'isPublic', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tanggal', 'sumber', 'nomorBeritaAcara', 'jumlah', 'catatan',
+          'isPublic', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidDateStr(data.tanggal)
+        && isValidStr(data.sumber, 1, 200)
+        && isValidStr(data.nomorBeritaAcara, 0, 120)
+        && data.jumlah is int && data.jumlah >= 1 && data.jumlah <= 10000000
+        && isValidStr(data.catatan, 0, 300)
+        && data.isPublic is bool && data.isPublic == true
+        && isValidStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAmprah(data) {
+      return data.keys().hasAll([
+          'tanggal', 'operatorNama', 'jumlah', 'catatan',
+          'isPublic', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tanggal', 'operatorNama', 'jumlah', 'catatan',
+          'isPublic', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidDateStr(data.tanggal)
+        && isValidStr(data.operatorNama, 1, 120)
+        && data.jumlah is int && data.jumlah >= 1 && data.jumlah <= 100000
+        && isValidStr(data.catatan, 0, 300)
+        && data.isPublic is bool && data.isPublic == true
+        && isValidStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidCountsMap(counts) {
+      return counts is map
+        && counts.keys().hasAll([
+          'perekamanBaru', 'ktpHilang', 'perubahanData',
+          'gantiFoto', 'gantiTandaTangan', 'ktpRusak', 'cetakLuarDomisili'
+        ])
+        && counts.keys().hasOnly([
+          'perekamanBaru', 'ktpHilang', 'perubahanData',
+          'gantiFoto', 'gantiTandaTangan', 'ktpRusak', 'cetakLuarDomisili'
+        ])
+        && counts.perekamanBaru is int && counts.perekamanBaru >= 0 && counts.perekamanBaru <= 100000
+        && counts.ktpHilang is int && counts.ktpHilang >= 0 && counts.ktpHilang <= 100000
+        && counts.perubahanData is int && counts.perubahanData >= 0 && counts.perubahanData <= 100000
+        && counts.gantiFoto is int && counts.gantiFoto >= 0 && counts.gantiFoto <= 100000
+        && counts.gantiTandaTangan is int && counts.gantiTandaTangan >= 0 && counts.gantiTandaTangan <= 100000
+        && counts.ktpRusak is int && counts.ktpRusak >= 0 && counts.ktpRusak <= 100000
+        && counts.cetakLuarDomisili is int && counts.cetakLuarDomisili >= 0 && counts.cetakLuarDomisili <= 100000;
+    }
+
+    function isValidPrintRecord(data) {
+      return data.keys().hasAll([
+          'timestamp', 'hasEmail', 'tanggalCetak', 'lokasiPelayanan',
+          'operatorNama', 'counts', 'berhasil', 'gagal', 'totalCetak',
+          'isPublic', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'timestamp', 'hasEmail', 'tanggalCetak', 'lokasiPelayanan',
+          'operatorNama', 'counts', 'berhasil', 'gagal', 'totalCetak',
+          'isPublic', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidStr(data.timestamp, 0, 60)
+        && data.hasEmail is bool
+        && isValidDateStr(data.tanggalCetak)
+        && isValidStr(data.lokasiPelayanan, 0, 150)
+        && isValidStr(data.operatorNama, 1, 120)
+        && isValidCountsMap(data.counts)
+        && data.berhasil is int && data.berhasil >= 0 && data.berhasil <= 100000
+        && data.gagal is int && data.gagal >= 0 && data.gagal <= 100000
+        && data.totalCetak is int && data.totalCetak >= 0 && data.totalCetak <= 100000
+        && data.isPublic is bool && data.isPublic == true
+        && isValidStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidPrintRecordPrivate(data) {
+      return data.keys().hasAll(['email', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidStr(data.email, 0, 160)
+        && isValidStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidCredentialMap(cred) {
+      return cred is map
+        && cred.keys().hasAll(['salt', 'hash', 'updatedAt'])
+        && cred.keys().hasOnly(['salt', 'hash', 'updatedAt'])
+        && isValidStr(cred.salt, 16, 128)
+        && isValidStr(cred.hash, 32, 256)
+        && isValidStr(cred.updatedAt, 1, 60);
+    }
+
+    function isValidSecurityCredentials(data) {
+      return data.keys().hasAll(['operatorCredentials', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly([
+          'adminCredential', 'petugasGudangCredential',
+          'recoveryCredential', 'operatorCredentials',
+          'updatedAt', 'updatedByUid'
+        ])
+        && (!('adminCredential' in data) || data.adminCredential == null || isValidCredentialMap(data.adminCredential))
+        && (!('petugasGudangCredential' in data) || data.petugasGudangCredential == null || isValidCredentialMap(data.petugasGudangCredential))
+        && (!('recoveryCredential' in data) || data.recoveryCredential == null || isValidCredentialMap(data.recoveryCredential))
+        && data.operatorCredentials is list
+        && data.operatorCredentials.size() <= 100
+        && (
+          data.operatorCredentials.size() == 0
+          || (
+            data.operatorCredentials[0] is map
+            && data.operatorCredentials[0].keys().hasAll(['operatorKey', 'operatorNama', 'credential'])
+            && data.operatorCredentials[0].keys().hasOnly(['operatorKey', 'operatorNama', 'credential'])
+            && isValidStr(data.operatorCredentials[0].operatorKey, 1, 120)
+            && isValidStr(data.operatorCredentials[0].operatorNama, 1, 120)
+            && isValidCredentialMap(data.operatorCredentials[0].credential)
+          )
+        )
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && isValidStr(data.updatedByUid, 1, 128) && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['timestamp', 'actor', 'role', 'action', 'detail', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['timestamp', 'actor', 'role', 'action', 'detail', 'actorUid', 'createdAt'])
+        && isValidStr(data.timestamp, 1, 60)
+        && isValidStr(data.actor, 1, 120)
+        && data.role in ['Admin', 'Petugas Gudang', 'Operator', 'Sistem']
+        && isValidStr(data.action, 1, 120)
+        && isValidStr(data.detail, 1, 400)
+        && isValidStr(data.actorUid, 1, 128) && data.actorUid == request.auth.uid
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // =========================================================================
+    // COLLECTION MATCH RULES
+    // =========================================================================
+
+    // Startup connectivity check endpoint (non-sensitive ping)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Public operational configuration & PDF KOP settings
+    match /app_config/{docId} {
+      allow get: if isValidId(docId) && docId == 'public'
+        && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+      allow create: if isAdmin() && isValidId(docId) && docId == 'public'
+        && isValidAppConfig(incoming());
+      allow update: if isAdmin() && isValidId(docId) && docId == 'public'
+        && isValidAppConfig(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'googleSheetUrl', 'lastSyncedAt', 'kopPemerintah', 'namaInstansi',
+          'alamatInstansi', 'kontakInstansi', 'logoDataUrl',
+          'jabatanKepalaDinas', 'namaKepalaDinas', 'pangkatKepalaDinas',
+          'nipKepalaDinas', 'tampilkanPengelolaDiPdf',
+          'jabatanPengelolaBlangko', 'namaPengelolaBlangko',
+          'pangkatPengelolaBlangko', 'nipPengelolaBlangko',
+          'ambangBatasMeja', 'ambangBatasGudang', 'isSampleMode',
+          'isPublic', 'updatedAt', 'updatedByUid'
+        ]);
+      allow delete: if false;
+    }
+
+    // Authorized team Gmail allowlist & RBAC roles (PII: email)
+    match /staff_invites/{emailKey} {
+      allow get: if isValidId(emailKey)
+        && (isAdmin() || (isVerifiedUser() && emailKey == callerEmailKey()));
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(emailKey)
+        && isValidStaffInvite(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(emailKey)
+        && isValidStaffInvite(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'role', 'operatorNama',
+          'active', 'updatedAt', 'updatedByUid'
+        ]);
+      allow delete: if isAdmin() && isValidId(emailKey);
+    }
+
+    // UID-mapped Administrators
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isBootstrapAdmin());
+      allow list: if false;
+      allow create: if isBootstrapAdmin() && isValidId(uid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isBootstrapAdmin() && isValidId(uid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'updatedAt'
+        ]);
+      allow delete: if isBootstrapAdmin() && isValidId(uid);
+    }
+
+    // Stock Intake / Hibah Ruang Khusus (Public non-PII monitoring; Petugas/Admin write)
+    match /grants/{grantId} {
+      allow get: if isValidId(grantId)
+        && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+      allow create: if isPetugasOrAdmin() && isValidId(grantId)
+        && isValidGrant(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(grantId)
+        && isValidGrant(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tanggal', 'sumber', 'nomorBeritaAcara', 'jumlah',
+          'catatan', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isPetugasOrAdmin() && isValidId(grantId);
+    }
+
+    // Operator Blanko Draws / Amprah (Public non-PII monitoring; Staff/Petugas/Admin write)
+    match /amprah/{amprahId} {
+      allow get: if isValidId(amprahId)
+        && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+      allow create: if isStaffOrAdmin() && isValidId(amprahId)
+        && isValidAmprah(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(amprahId)
+        && isValidAmprah(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tanggal', 'operatorNama', 'jumlah', 'catatan', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isValidId(amprahId) && (
+        isPetugasOrAdmin()
+        || (
+          isActiveInviteRole('operator')
+          && (existing().createdByUid == request.auth.uid
+              || existing().operatorNama == callerInvite().operatorNama)
+        )
+      );
+    }
+
+    // Print Report Records (Public non-PII collection; Admin write)
+    match /print_records/{recordId} {
+      allow get: if isValidId(recordId)
+        && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+      allow create: if isAdmin() && isValidId(recordId)
+        && isValidPrintRecord(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(recordId)
+        && isValidPrintRecord(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'timestamp', 'hasEmail', 'tanggalCetak', 'lokasiPelayanan',
+          'operatorNama', 'counts', 'berhasil', 'gagal', 'totalCetak',
+          'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // Admin-Only PII Split Collection for Operator Emails on Print Records
+    match /print_records_private/{recordId} {
+      allow get: if isAdmin() && isValidId(recordId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(recordId)
+        && isValidPrintRecordPrivate(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/print_records/$(recordId));
+      allow update: if isAdmin() && isValidId(recordId)
+        && isValidPrintRecordPrivate(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // Hashed PBKDF2-SHA256 Counter PIN Credentials (Staff read, Admin write)
+    match /app_security/{docId} {
+      allow get: if isStaffOrAdmin() && isValidId(docId) && docId == 'credentials';
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(docId) && docId == 'credentials'
+        && isValidSecurityCredentials(incoming());
+      allow update: if isAdmin() && isValidId(docId) && docId == 'credentials'
+        && isValidSecurityCredentials(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'adminCredential', 'petugasGudangCredential',
+          'recoveryCredential', 'operatorCredentials',
+          'updatedAt', 'updatedByUid'
+        ]);
+      allow delete: if false;
+    }
+
+    // Immutable Security & Inventory Audit Logs (Staff append-only, Admin read)
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isStaffOrAdmin() && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

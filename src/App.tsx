@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cloud,
   Download,
   Lock,
   RefreshCw,
@@ -18,6 +20,7 @@ import {
   SAMPLE_GRANTS,
   SAMPLE_PRINT_RECORDS,
 } from './data/sampleData';
+import { auth } from './firebase';
 import {
   AccessRole,
   ActiveTab,
@@ -28,6 +31,7 @@ import {
   GrantStockRecord,
   PrintRecord,
   SecurityConfig,
+  StaffInvite,
 } from './types/ktp';
 import {
   computeGlobalStockSnapshot,
@@ -42,18 +46,39 @@ import {
   parseGoogleFormSpreadsheet,
   resolveGoogleSheetCsvUrl,
 } from './utils/csvParser';
+import {
+  clearAllOperationalDataInCloud,
+  deleteAmprahFromCloud,
+  deleteGrantFromCloud,
+  deletePrintRecordFromCloud,
+  deleteStaffInviteFromCloud,
+  resolveCloudRoleForUser,
+  saveAmprahToCloud,
+  saveAppConfigToCloud,
+  saveAuditLogToCloud,
+  saveGrantToCloud,
+  saveSecurityConfigToCloud,
+  saveSinglePrintRecordToCloud,
+  saveStaffInviteToCloud,
+  seedCloudDataset,
+  subscribeAdminAuditLogs,
+  subscribeAdminPrintEmails,
+  subscribePublicAmprah,
+  subscribePublicAppConfig,
+  subscribePublicGrants,
+  subscribePublicPrintRecords,
+  subscribeStaffInvites,
+  subscribeStaffSecurityCredentials,
+  syncPrintRecordsToCloud,
+} from './utils/firestoreService';
 import { downloadRekapPdf } from './utils/pdfReport';
 import { DEFAULT_SECURITY_CONFIG } from './utils/security';
 
 const LS_KEYS = {
-  INITIALIZED: 'mempawah_ktpel_v1_init',
   RECORDS: 'mempawah_ktpel_v1_records',
   GRANTS: 'mempawah_ktpel_v1_grants',
   AMPRAH: 'mempawah_ktpel_v1_amprah',
   SETTINGS: 'mempawah_ktpel_v1_settings',
-  IS_SAMPLE: 'mempawah_ktpel_v1_sample_mode',
-  SECURITY: 'mempawah_ktpel_v1_security',
-  AUDIT: 'mempawah_ktpel_v1_audit',
 };
 
 function loadJsonFromStorage<T>(key: string, fallback: T): T {
@@ -67,130 +92,192 @@ function loadJsonFromStorage<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
-  const [initialized] = useState<boolean>(() =>
-    Boolean(localStorage.getItem(LS_KEYS.INITIALIZED))
-  );
-
-  const [printRecords, setPrintRecords] = useState<PrintRecord[]>(() =>
-    initialized
-      ? loadJsonFromStorage<Partial<PrintRecord>[]>(LS_KEYS.RECORDS, []).map(
-          normalizePrintRecord
-        )
-      : SAMPLE_PRINT_RECORDS
-  );
-
-  const [grants, setGrants] = useState<GrantStockRecord[]>(() =>
-    initialized
-      ? loadJsonFromStorage<GrantStockRecord[]>(LS_KEYS.GRANTS, [])
-      : SAMPLE_GRANTS
-  );
-
-  const [amprahList, setAmprahList] = useState<AmprahRecord[]>(() =>
-    initialized
-      ? loadJsonFromStorage<AmprahRecord[]>(LS_KEYS.AMPRAH, [])
-      : SAMPLE_AMPRAH
-  );
-
-  const [settings, setSettings] = useState<AppSettings>(() => {
-    const saved = loadJsonFromStorage<Partial<AppSettings>>(LS_KEYS.SETTINGS, {});
-    const merged: AppSettings = { ...DEFAULT_SETTINGS, ...saved };
-    if (
-      saved.alamatInstansi ===
-      'Jl. Daeng Menambon, Mempawah Hilir, Kab. Mempawah, Kalimantan Barat'
-    ) {
-      merged.alamatInstansi = DEFAULT_SETTINGS.alamatInstansi;
-    }
-    if (
-      saved.namaInstansi ===
-      'Dinas Kependudukan dan Pencatatan Sipil Kabupaten Mempawah'
-    ) {
-      merged.namaInstansi = DEFAULT_SETTINGS.namaInstansi;
-    }
-    if (
-      saved.jabatanKepalaDinas === undefined &&
-      saved.namaKepalaDinas === 'Kepala Dinas Kependudukan dan Pencatatan Sipil'
-    ) {
-      merged.namaKepalaDinas = DEFAULT_SETTINGS.namaKepalaDinas;
-    }
-    if (
-      saved.jabatanKepalaDinas ===
-      'Kepala Dinas Kependudukan dan Pencatatan Sipil'
-    ) {
-      merged.jabatanKepalaDinas = DEFAULT_SETTINGS.jabatanKepalaDinas;
-    }
-    if (
-      saved.jabatanPengelolaBlangko === undefined &&
-      saved.namaPengelolaBlangko === 'Pengelola Persediaan Blangko KTP-el'
-    ) {
-      merged.namaPengelolaBlangko = DEFAULT_SETTINGS.namaPengelolaBlangko;
-    }
-    return merged;
-  });
-
-  const [isSampleMode, setIsSampleMode] = useState<boolean>(() =>
-    initialized
-      ? loadJsonFromStorage<boolean>(LS_KEYS.IS_SAMPLE, false)
-      : true
-  );
-
-  const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(() => ({
-    ...DEFAULT_SECURITY_CONFIG,
-    ...loadJsonFromStorage<Partial<SecurityConfig>>(LS_KEYS.SECURITY, {}),
-  }));
-
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
-    loadJsonFromStorage<AuditLogEntry[]>(LS_KEYS.AUDIT, [])
-  );
-
-  // Access role stays strictly in React memory (never persisted to storage)
-  // so public/Kepala Dinas links always open in read-only Mode Publik.
+  // Firebase Auth & Cloud Role State
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [accessRole, setAccessRole] = useState<AccessRole>('publik');
+  const [staffOperatorNama, setStaffOperatorNama] = useState('');
+  const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
+  const [roleLoading, setRoleLoading] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Save to localStorage on state changes
-  useEffect(() => {
-    localStorage.setItem(LS_KEYS.INITIALIZED, '1');
-    localStorage.setItem(LS_KEYS.RECORDS, JSON.stringify(printRecords));
-    localStorage.setItem(LS_KEYS.GRANTS, JSON.stringify(grants));
-    localStorage.setItem(LS_KEYS.AMPRAH, JSON.stringify(amprahList));
-    localStorage.setItem(LS_KEYS.SETTINGS, JSON.stringify(settings));
-    localStorage.setItem(LS_KEYS.IS_SAMPLE, JSON.stringify(isSampleMode));
-    localStorage.setItem(LS_KEYS.SECURITY, JSON.stringify(securityConfig));
-    localStorage.setItem(LS_KEYS.AUDIT, JSON.stringify(auditLogs));
-  }, [
-    printRecords,
-    grants,
-    amprahList,
-    settings,
-    isSampleMode,
-    securityConfig,
-    auditLogs,
-  ]);
+  // Cloud Synchronized Operational State
+  const [cloudConfigExists, setCloudConfigExists] = useState<boolean | null>(null);
+  const [publicPrintRecords, setPublicPrintRecords] = useState<PrintRecord[]>([]);
+  const [adminEmailMap, setAdminEmailMap] = useState<Record<string, string>>({});
+  const [grants, setGrants] = useState<GrantStockRecord[]>([]);
+  const [amprahList, setAmprahList] = useState<AmprahRecord[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [isSampleMode, setIsSampleMode] = useState<boolean>(false);
+  const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(
+    DEFAULT_SECURITY_CONFIG
+  );
+  const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ringkasan');
 
-  const addAuditLog = (
-    actor: string,
-    role: AuditLogEntry['role'],
-    action: string,
-    detail: string
-  ) => {
-    const entry: AuditLogEntry = {
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: new Date().toLocaleString('id-ID'),
-      actor,
-      role,
-      action,
-      detail,
+  // Merge Admin-only raw operator emails into printRecords when logged in as Admin
+  const printRecords = useMemo<PrintRecord[]>(() => {
+    if (accessRole !== 'admin') return publicPrintRecords;
+    return publicPrintRecords.map((rec) => ({
+      ...rec,
+      email: adminEmailMap[rec.id] ?? rec.email,
+    }));
+  }, [publicPrintRecords, adminEmailMap, accessRole]);
+
+  // Local pre-cloud legacy data check (for one-click Admin migration if needed)
+  const legacyLocalData = useMemo(() => {
+    const localRecs = loadJsonFromStorage<Partial<PrintRecord>[]>(
+      LS_KEYS.RECORDS,
+      []
+    ).map(normalizePrintRecord);
+    const localGrants = loadJsonFromStorage<GrantStockRecord[]>(
+      LS_KEYS.GRANTS,
+      []
+    );
+    const localAmprah = loadJsonFromStorage<AmprahRecord[]>(LS_KEYS.AMPRAH, []);
+    const localSettings = loadJsonFromStorage<Partial<AppSettings>>(
+      LS_KEYS.SETTINGS,
+      {}
+    );
+    return {
+      hasData:
+        localRecs.length > 0 || localGrants.length > 0 || localAmprah.length > 0,
+      records: localRecs,
+      grants: localGrants,
+      amprahList: localAmprah,
+      settings: { ...DEFAULT_SETTINGS, ...localSettings },
     };
-    setAuditLogs((prev) => [entry, ...prev].slice(0, 250));
-  };
+  }, []);
+
+  // Subscribe to Firebase Auth State
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setAccessRole('publik');
+        setStaffOperatorNama('');
+        setUnregisteredEmail(null);
+        setRoleLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      setRoleLoading(true);
+      try {
+        const res = await resolveCloudRoleForUser(user);
+        setAccessRole(res.role);
+        setStaffOperatorNama(res.operatorNama);
+        setUnregisteredEmail(res.unregisteredEmail || null);
+      } finally {
+        setRoleLoading(false);
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Enforce tab permissions when accessRole changes
+  useEffect(() => {
+    if (accessRole === 'publik') {
+      if (activeTab === 'stok-operator' || activeTab === 'data-sumber') {
+        setActiveTab('ringkasan');
+      }
+    } else if (accessRole !== 'admin' && activeTab === 'data-sumber') {
+      setActiveTab('ringkasan');
+    }
+  }, [accessRole, activeTab]);
+
+  // Subscribe to Public Real-Time Cloud Collections (Always live for Kepala Dinas & Team)
+  const initialRangeAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (!authReady) return;
+
+    const unsubConfig = subscribePublicAppConfig((data) => {
+      if (!data) {
+        setCloudConfigExists(false);
+        return;
+      }
+      setCloudConfigExists(true);
+      setIsSampleMode(data.isSampleMode);
+      setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+    });
+
+    const unsubGrants = subscribePublicGrants((list) => {
+      setGrants(list);
+    });
+
+    const unsubAmprah = subscribePublicAmprah((list) => {
+      setAmprahList(list);
+    });
+
+    const unsubPrintRecords = subscribePublicPrintRecords((list) => {
+      setPublicPrintRecords(list);
+      if (!initialRangeAppliedRef.current && list.length > 0) {
+        initialRangeAppliedRef.current = true;
+        const range = getPresetDateRange('minggu-ini', list);
+        setStartDate(range.startDate);
+        setEndDate(range.endDate);
+      }
+    });
+
+    return () => {
+      unsubConfig();
+      unsubGrants();
+      unsubAmprah();
+      unsubPrintRecords();
+    };
+  }, [authReady]);
+
+  // Subscribe to Protected Collections based on Verified Cloud Role
+  const uid = firebaseUser?.uid || null;
+
+  useEffect(() => {
+    if (!authReady || !uid || accessRole === 'publik') {
+      setSecurityConfig(DEFAULT_SECURITY_CONFIG);
+      return;
+    }
+
+    const unsubSecurity = subscribeStaffSecurityCredentials((cfg) => {
+      setSecurityConfig(cfg || DEFAULT_SECURITY_CONFIG);
+    });
+
+    return () => {
+      unsubSecurity();
+    };
+  }, [authReady, uid, accessRole]);
+
+  useEffect(() => {
+    if (!authReady || !uid || accessRole !== 'admin') {
+      setAdminEmailMap({});
+      setStaffInvites([]);
+      setAuditLogs([]);
+      return;
+    }
+
+    const unsubEmails = subscribeAdminPrintEmails((map) => {
+      setAdminEmailMap(map);
+    });
+    const unsubInvites = subscribeStaffInvites((invites) => {
+      setStaffInvites(invites);
+    });
+    const unsubAudit = subscribeAdminAuditLogs((logs) => {
+      setAuditLogs(logs);
+    });
+
+    return () => {
+      unsubEmails();
+      unsubInvites();
+      unsubAudit();
+    };
+  }, [authReady, uid, accessRole]);
 
   // Date & Scope Filters
   const [datePreset, setDatePreset] = useState<DatePresetKey>('minggu-ini');
   const initialRange = useMemo(
-    () => getPresetDateRange('minggu-ini', printRecords),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => getPresetDateRange('minggu-ini', []),
     []
   );
   const [startDate, setStartDate] = useState<string>(initialRange.startDate);
@@ -199,6 +286,7 @@ export default function App() {
   const [operatorFilter, setOperatorFilter] = useState<string>('ALL');
 
   const [quickSyncing, setQuickSyncing] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -217,6 +305,58 @@ export default function App() {
     }
   };
 
+  const addAuditLog = (
+    actor: string,
+    role: AuditLogEntry['role'],
+    action: string,
+    detail: string
+  ) => {
+    if (!firebaseUser || accessRole === 'publik') return;
+    const entry: AuditLogEntry = {
+      id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleString('id-ID'),
+      actor,
+      role,
+      action,
+      detail,
+    };
+    void saveAuditLogToCloud(entry, firebaseUser.uid);
+  };
+
+  // Debounced Cloud Settings Persistence (avoids writing on every keystroke)
+  const settingsTimerRef = useRef<number | null>(null);
+  const latestSettingsRef = useRef<AppSettings>(settings);
+  latestSettingsRef.current = settings;
+  const latestSampleModeRef = useRef<boolean>(isSampleMode);
+  latestSampleModeRef.current = isSampleMode;
+
+  useEffect(() => {
+    return () => {
+      if (settingsTimerRef.current) {
+        window.clearTimeout(settingsTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    const nextSettings = { ...latestSettingsRef.current, ...patch };
+    latestSettingsRef.current = nextSettings;
+    setSettings(nextSettings);
+
+    if (!firebaseUser || accessRole !== 'admin') return;
+    const activeUid = firebaseUser.uid;
+    if (settingsTimerRef.current) {
+      window.clearTimeout(settingsTimerRef.current);
+    }
+    settingsTimerRef.current = window.setTimeout(() => {
+      void saveAppConfigToCloud(
+        latestSettingsRef.current,
+        latestSampleModeRef.current,
+        activeUid
+      );
+    }, 1000);
+  };
+
   // Known Locations & Operators across all records
   const knownLocations = useMemo(() => {
     const set = new Set<string>();
@@ -230,11 +370,13 @@ export default function App() {
     const map = new Map<string, string>();
     amprahList.forEach((a) => {
       const k = normalizeOperatorKey(a.operatorNama);
-      if (k && !map.has(k)) map.set(k, a.operatorNama.trim().replace(/\s+/g, ' '));
+      if (k && !map.has(k))
+        map.set(k, a.operatorNama.trim().replace(/\s+/g, ' '));
     });
     printRecords.forEach((r) => {
       const k = normalizeOperatorKey(r.operatorNama);
-      if (k && !map.has(k)) map.set(k, r.operatorNama.trim().replace(/\s+/g, ' '));
+      if (k && !map.has(k))
+        map.set(k, r.operatorNama.trim().replace(/\s+/g, ' '));
     });
     return Array.from(map.entries())
       .map(([key, label]) => ({ key, label }))
@@ -273,10 +415,17 @@ export default function App() {
     [stockSnapshot.operatorDeskStocks]
   );
 
-  // Handlers
+  // Handlers wired to Cloud Firestore
   const handleSyncGoogleSheet = async (
     rawUrl: string
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser || accessRole !== 'admin') {
+      return {
+        ok: false,
+        message: 'Hanya akun Google Admin yang dapat menyimpan sinkronisasi spreadsheet ke Cloud.',
+      };
+    }
+
     const csvUrl = resolveGoogleSheetCsvUrl(rawUrl);
     try {
       const response = await fetch(csvUrl, { cache: 'no-store' });
@@ -287,28 +436,37 @@ export default function App() {
         };
       }
       const csvText = await response.text();
-      if (csvText.trim().startsWith('<!DOCTYPE html') || csvText.includes('<html')) {
+      if (
+        csvText.trim().startsWith('<!DOCTYPE html') ||
+        csvText.includes('<html')
+      ) {
         return {
           ok: false,
           message:
             'Tautan mengembalikan halaman HTML, bukan CSV. Di Google Sheets pilih File → Bagikan → Publikasikan ke web → format Nilai yang dipisahkan koma (.csv).',
         };
       }
+
       const parsed = parseGoogleFormSpreadsheet(csvText);
       const nowStr = new Date().toLocaleString('id-ID');
-      setSettings((prev) => ({
-        ...prev,
+      const nextSettings: AppSettings = {
+        ...latestSettingsRef.current,
         googleSheetUrl: rawUrl,
         lastSyncedAt: nowStr,
-      }));
-      setPrintRecords(parsed.records);
+      };
+      setSettings(nextSettings);
       setIsSampleMode(false);
+
+      await saveAppConfigToCloud(nextSettings, false, firebaseUser.uid);
+      await syncPrintRecordsToCloud(parsed.records, 'replace', firebaseUser.uid);
+
       addAuditLog(
-        accessRole === 'admin' ? 'Admin' : 'Sistem',
-        accessRole === 'admin' ? 'Admin' : 'Sistem',
+        firebaseUser.email || 'Admin',
+        'Admin',
         'Sinkronisasi Google Sheets',
-        `Memuat ${parsed.records.length} baris laporan cetak`
+        `Menyimpan ${parsed.records.length} baris laporan cetak ke Cloud`
       );
+
       if (parsed.records.length === 0) {
         return {
           ok: true,
@@ -318,7 +476,7 @@ export default function App() {
       }
       return {
         ok: true,
-        message: `Berhasil menyinkronkan ${parsed.records.length} baris laporan cetak dari Google Sheets.`,
+        message: `Berhasil menyinkronkan ${parsed.records.length} baris laporan cetak ke Cloud Database.`,
       };
     } catch {
       return {
@@ -330,12 +488,12 @@ export default function App() {
   };
 
   const handleQuickRefresh = async () => {
+    if (accessRole !== 'admin') {
+      setAuthModalOpen(true);
+      return;
+    }
     if (!settings.googleSheetUrl) {
-      if (accessRole === 'admin') {
-        setActiveTab('data-sumber');
-      } else {
-        setAuthModalOpen(true);
-      }
+      setActiveTab('data-sumber');
       return;
     }
     setQuickSyncing(true);
@@ -344,111 +502,200 @@ export default function App() {
     showToast(res.message);
   };
 
-  const handleImportRecords = (
+  const handleImportRecords = async (
     records: PrintRecord[],
     mode: 'replace' | 'append'
   ) => {
-    if (accessRole !== 'admin') return;
-    setIsSampleMode(false);
-    if (mode === 'replace') {
-      setPrintRecords(records);
-    } else {
-      setPrintRecords((prev) => [...records, ...prev]);
-    }
-    addAuditLog(
-      'Admin',
-      'Admin',
-      'Impor Data Spreadsheet',
-      `${mode === 'replace' ? 'Mengganti' : 'Menambah'} ${records.length} baris respons`
-    );
-    if (records.length > 0 && datePreset === 'semua') {
-      const range = getPresetDateRange('semua', records);
-      setStartDate(range.startDate);
-      setEndDate(range.endDate);
+    if (!firebaseUser || accessRole !== 'admin') return;
+    setCloudBusy(true);
+    try {
+      await syncPrintRecordsToCloud(records, mode, firebaseUser.uid);
+      if (isSampleMode || !cloudConfigExists) {
+        await saveAppConfigToCloud(settings, false, firebaseUser.uid);
+      }
+      addAuditLog(
+        firebaseUser.email || 'Admin',
+        'Admin',
+        'Impor Data Spreadsheet',
+        `${mode === 'replace' ? 'Mengganti' : 'Menambah'} ${records.length} baris respons di Cloud`
+      );
+      if (records.length > 0 && datePreset === 'semua') {
+        const range = getPresetDateRange('semua', records);
+        setStartDate(range.startDate);
+        setEndDate(range.endDate);
+      }
+      showToast(`${records.length} baris data berhasil disinkronkan ke Cloud.`);
+    } finally {
+      setCloudBusy(false);
     }
   };
 
-  const handleAddManualRecord = (
+  const handleAddManualRecord = async (
     rec: Omit<PrintRecord, 'id' | 'timestamp'>
   ) => {
-    if (accessRole !== 'admin') return;
+    if (!firebaseUser || accessRole !== 'admin') return;
     const newRec: PrintRecord = {
       ...rec,
-      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toLocaleString('id-ID'),
     };
-    setPrintRecords((prev) => [newRec, ...prev]);
-    setIsSampleMode(false);
+    await saveSinglePrintRecordToCloud(newRec, firebaseUser.uid);
+    if (isSampleMode || !cloudConfigExists) {
+      await saveAppConfigToCloud(settings, false, firebaseUser.uid);
+    }
     addAuditLog(
-      'Admin',
+      firebaseUser.email || 'Admin',
       'Admin',
       'Tambah Laporan Manual',
       `${rec.operatorNama} · ${rec.totalCetak} keping (${rec.tanggalCetak})`
     );
-    showToast(`Laporan cetak ${rec.operatorNama} berhasil ditambahkan.`);
-  };
-
-  const handleDeleteRecord = (id: string) => {
-    if (accessRole !== 'admin') return;
-    setPrintRecords((prev) => prev.filter((r) => r.id !== id));
-    addAuditLog('Admin', 'Admin', 'Hapus Log Cetak', `Menghapus baris ID ${id}`);
-    showToast('Baris laporan cetak dihapus.');
-  };
-
-  const handleAddGrant = (grant: Omit<GrantStockRecord, 'id'>) => {
-    if (accessRole === 'publik') return;
-    setGrants((prev) => [
-      { ...grant, id: `grant-${Date.now()}` },
-      ...prev,
-    ]);
-    setIsSampleMode(false);
-    showToast(`Stok masuk +${formatAngka(grant.jumlah)} keping berhasil dicatat.`);
-  };
-
-  const handleDeleteGrant = (id: string) => {
-    if (accessRole === 'publik') return;
-    setGrants((prev) => prev.filter((g) => g.id !== id));
-  };
-
-  const handleAddAmprah = (amprah: Omit<AmprahRecord, 'id'>) => {
-    if (accessRole === 'publik') return;
-    setAmprahList((prev) => [
-      { ...amprah, id: `amprah-${Date.now()}` },
-      ...prev,
-    ]);
-    setIsSampleMode(false);
     showToast(
-      `Pengambilan ${formatAngka(amprah.jumlah)} keping oleh ${amprah.operatorNama} berhasil dicatat.`
+      `Laporan cetak ${rec.operatorNama} berhasil disimpan ke Cloud Database.`
     );
   };
 
-  const handleDeleteAmprah = (id: string) => {
-    if (accessRole === 'publik') return;
-    setAmprahList((prev) => prev.filter((a) => a.id !== id));
+  const handleDeleteRecord = async (id: string) => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    await deletePrintRecordFromCloud(id);
+    addAuditLog(
+      firebaseUser.email || 'Admin',
+      'Admin',
+      'Hapus Log Cetak',
+      `Menghapus baris ID ${id}`
+    );
+    showToast('Baris laporan cetak dihapus dari Cloud Database.');
   };
 
-  const handleLoadSampleData = () => {
-    if (accessRole !== 'admin') return;
-    setPrintRecords(SAMPLE_PRINT_RECORDS);
-    setGrants(SAMPLE_GRANTS);
-    setAmprahList(SAMPLE_AMPRAH);
-    setIsSampleMode(true);
-    const range = getPresetDateRange('minggu-ini', SAMPLE_PRINT_RECORDS);
-    setDatePreset('minggu-ini');
-    setStartDate(range.startDate);
-    setEndDate(range.endDate);
-    addAuditLog('Admin', 'Admin', 'Muat Data Simulasi', 'Memuat dataset contoh');
-    showToast('Data simulasi contoh telah dimuat.');
+  const handleAddGrant = async (grant: Omit<GrantStockRecord, 'id'>) => {
+    if (
+      !firebaseUser ||
+      (accessRole !== 'admin' && accessRole !== 'petugas_gudang')
+    ) {
+      return;
+    }
+    const newGrant: GrantStockRecord = {
+      ...grant,
+      id: `grant_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    };
+    await saveGrantToCloud(newGrant, firebaseUser.uid);
+    if (accessRole === 'admin' && (isSampleMode || !cloudConfigExists)) {
+      await saveAppConfigToCloud(settings, false, firebaseUser.uid);
+    }
+    showToast(
+      `Stok masuk +${formatAngka(grant.jumlah)} keping berhasil disimpan ke Cloud.`
+    );
   };
 
-  const handleClearAllData = () => {
-    if (accessRole !== 'admin') return;
-    setPrintRecords([]);
-    setGrants([]);
-    setAmprahList([]);
-    setIsSampleMode(false);
-    addAuditLog('Admin', 'Admin', 'Kosongkan Database', 'Mengosongkan data untuk produksi');
-    showToast('Semua data dikosongkan. Siap diisi data asli Google Form & Hibah.');
+  const handleDeleteGrant = async (id: string) => {
+    if (
+      !firebaseUser ||
+      (accessRole !== 'admin' && accessRole !== 'petugas_gudang')
+    ) {
+      return;
+    }
+    await deleteGrantFromCloud(id);
+    showToast('Riwayat hibah dihapus dari Cloud.');
+  };
+
+  const handleAddAmprah = async (amprah: Omit<AmprahRecord, 'id'>) => {
+    if (!firebaseUser || accessRole === 'publik') return;
+    const newAmprah: AmprahRecord = {
+      ...amprah,
+      id: `amprah_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    };
+    await saveAmprahToCloud(newAmprah, firebaseUser.uid);
+    if (accessRole === 'admin' && (isSampleMode || !cloudConfigExists)) {
+      await saveAppConfigToCloud(settings, false, firebaseUser.uid);
+    }
+    showToast(
+      `Pengambilan ${formatAngka(amprah.jumlah)} keping oleh ${amprah.operatorNama} tersinkron ke Cloud.`
+    );
+  };
+
+  const handleDeleteAmprah = async (id: string) => {
+    if (!firebaseUser || accessRole === 'publik') return;
+    await deleteAmprahFromCloud(id);
+    showToast('Riwayat amprah dihapus dari Cloud.');
+  };
+
+  const handleLoadSampleData = async () => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    setCloudBusy(true);
+    try {
+      await seedCloudDataset({
+        settings,
+        grants: SAMPLE_GRANTS,
+        amprahList: SAMPLE_AMPRAH,
+        printRecords: SAMPLE_PRINT_RECORDS,
+        isSampleMode: true,
+        uid: firebaseUser.uid,
+      });
+      const range = getPresetDateRange('minggu-ini', SAMPLE_PRINT_RECORDS);
+      setDatePreset('minggu-ini');
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+      addAuditLog(
+        firebaseUser.email || 'Admin',
+        'Admin',
+        'Muat Data Simulasi',
+        'Memuat dataset simulasi ke Cloud Database'
+      );
+      showToast('Data simulasi contoh berhasil dimuat ke Cloud Database.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleMigrateLegacyLocalToCloud = async () => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    setCloudBusy(true);
+    try {
+      await seedCloudDataset({
+        settings: legacyLocalData.settings,
+        grants: legacyLocalData.grants,
+        amprahList: legacyLocalData.amprahList,
+        printRecords: legacyLocalData.records,
+        isSampleMode: false,
+        uid: firebaseUser.uid,
+      });
+      addAuditLog(
+        firebaseUser.email || 'Admin',
+        'Admin',
+        'Migrasi Data Lokal ke Cloud',
+        `Memindahkan ${legacyLocalData.records.length} laporan, ${legacyLocalData.grants.length} hibah, ${legacyLocalData.amprahList.length} amprah ke Cloud`
+      );
+      showToast('Data lama di browser berhasil dipindahkan ke Cloud Database.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleInitializeEmptyCloud = async () => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    setCloudBusy(true);
+    try {
+      await saveAppConfigToCloud(settings, false, firebaseUser.uid);
+      showToast('Cloud Database siap digunakan untuk data produksi.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleClearAllData = async () => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    setCloudBusy(true);
+    try {
+      await clearAllOperationalDataInCloud(settings, firebaseUser.uid);
+      addAuditLog(
+        firebaseUser.email || 'Admin',
+        'Admin',
+        'Kosongkan Database',
+        'Mengosongkan seluruh data operasional di Cloud untuk produksi'
+      );
+      showToast('Semua data Cloud dikosongkan. Siap diisi data asli.');
+    } finally {
+      setCloudBusy(false);
+    }
   };
 
   const handleExportBackupJson = () => {
@@ -475,45 +722,101 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleImportBackupJson = (
+  const handleImportBackupJson = async (
     jsonText: string
-  ): { ok: boolean; message: string } => {
-    if (accessRole !== 'admin') {
-      return { ok: false, message: 'Akses ditolak. Memerlukan peran Admin.' };
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser || accessRole !== 'admin') {
+      return { ok: false, message: 'Akses ditolak. Memerlukan akun Admin.' };
     }
     try {
       const parsed = JSON.parse(jsonText);
-      if (Array.isArray(parsed.printRecords)) {
-        setPrintRecords(parsed.printRecords.map(normalizePrintRecord));
-      }
-      if (Array.isArray(parsed.grants)) setGrants(parsed.grants);
-      if (Array.isArray(parsed.amprahList)) setAmprahList(parsed.amprahList);
-      if (Array.isArray(parsed.auditLogs)) setAuditLogs(parsed.auditLogs);
+      const nextSettings: AppSettings =
+        parsed.settings && typeof parsed.settings === 'object'
+          ? { ...settings, ...parsed.settings }
+          : settings;
+      const nextRecords: PrintRecord[] = Array.isArray(parsed.printRecords)
+        ? parsed.printRecords.map(normalizePrintRecord)
+        : printRecords;
+      const nextGrants: GrantStockRecord[] = Array.isArray(parsed.grants)
+        ? parsed.grants
+        : grants;
+      const nextAmprah: AmprahRecord[] = Array.isArray(parsed.amprahList)
+        ? parsed.amprahList
+        : amprahList;
+
+      setCloudBusy(true);
+      await seedCloudDataset({
+        settings: nextSettings,
+        grants: nextGrants,
+        amprahList: nextAmprah,
+        printRecords: nextRecords,
+        isSampleMode: false,
+        uid: firebaseUser.uid,
+      });
+
       if (parsed.securityConfig && typeof parsed.securityConfig === 'object') {
-        setSecurityConfig((prev) => ({ ...prev, ...parsed.securityConfig }));
+        const mergedSec = { ...securityConfig, ...parsed.securityConfig };
+        await saveSecurityConfigToCloud(mergedSec, firebaseUser.uid);
       }
-      if (parsed.settings && typeof parsed.settings === 'object') {
-        setSettings((prev) => ({ ...prev, ...parsed.settings }));
-      }
-      setIsSampleMode(false);
-      addAuditLog('Admin', 'Admin', 'Pulihkan Backup JSON', 'Memulihkan cadangan lengkap');
+
+      addAuditLog(
+        firebaseUser.email || 'Admin',
+        'Admin',
+        'Pulihkan Backup JSON',
+        'Memulihkan cadangan lengkap ke Cloud Database'
+      );
       return {
         ok: true,
-        message: 'Cadangan data (.json) berhasil dipulihkan.',
+        message: 'Cadangan data (.json) berhasil dipulihkan dan disinkronkan ke Cloud.',
       };
     } catch {
       return {
         ok: false,
-        message: 'Format file JSON tidak valid atau rusak.',
+        message: 'Format file JSON tidak valid atau gagal memproses cadangan.',
       };
+    } finally {
+      setCloudBusy(false);
     }
+  };
+
+  const handleSaveStaffInvite = async (
+    invite: Omit<StaffInvite, 'emailKey' | 'updatedAt'>
+  ) => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    await saveStaffInviteToCloud(invite, firebaseUser.uid);
+    addAuditLog(
+      firebaseUser.email || 'Admin',
+      'Admin',
+      'Kelola Akses Tim Google',
+      `${invite.email} (${invite.role}${invite.operatorNama ? ` · ${invite.operatorNama}` : ''}) - ${invite.active ? 'Aktif' : 'Nonaktif'}`
+    );
+    showToast(`Akses Google untuk ${invite.email} berhasil disimpan.`);
+  };
+
+  const handleDeleteStaffInvite = async (emailKey: string, email: string) => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    await deleteStaffInviteFromCloud(emailKey);
+    addAuditLog(
+      firebaseUser.email || 'Admin',
+      'Admin',
+      'Hapus Akses Tim Google',
+      `Mencabut akses ${email}`
+    );
+    showToast(`Akses untuk ${email} dihapus.`);
+  };
+
+  const handleUpdateSecurityConfig = async (next: SecurityConfig) => {
+    if (!firebaseUser || accessRole !== 'admin') return;
+    setSecurityConfig(next);
+    await saveSecurityConfigToCloud(next, firebaseUser.uid);
   };
 
   const handleDownloadPdf = async () => {
     const opLabel =
       operatorFilter === 'ALL'
         ? 'Semua Operator'
-        : knownOperators.find((o) => o.key === operatorFilter)?.label || operatorFilter;
+        : knownOperators.find((o) => o.key === operatorFilter)?.label ||
+          operatorFilter;
 
     await downloadRekapPdf({
       settings,
@@ -538,7 +841,7 @@ export default function App() {
           { key: 'stok-operator', label: 'Stok & Meja' },
           { key: 'data-sumber', label: 'Sumber Data' },
         ]
-      : accessRole === 'petugas_gudang'
+      : accessRole === 'petugas_gudang' || accessRole === 'operator'
       ? [
           { key: 'ringkasan', label: 'Ringkasan' },
           { key: 'rekap-periode', label: 'Rekap Laporan' },
@@ -549,12 +852,10 @@ export default function App() {
           { key: 'rekap-periode', label: 'Rekap Laporan' },
         ];
 
-  const handleLockSession = () => {
-    setAccessRole('publik');
-    if (activeTab === 'stok-operator' || activeTab === 'data-sumber') {
-      setActiveTab('ringkasan');
-    }
-    showToast('Sesi dikunci kembali ke Mode Publik (Hanya Baca).');
+  const handleLockSession = async () => {
+    await signOut(auth);
+    setActiveTab('ringkasan');
+    showToast('Keluar dari akun Google dan kembali ke Mode Publik (Hanya Baca).');
   };
 
   return (
@@ -605,7 +906,7 @@ export default function App() {
                 onClick={handleLockSession}
                 className="py-1 whitespace-nowrap shrink-0 border-b-2 border-transparent text-amber-700 hover:text-amber-900 transition-colors cursor-pointer"
               >
-                Kunci Akses
+                Keluar ({accessRole === 'admin' ? 'Admin' : accessRole === 'petugas_gudang' ? 'Gudang' : 'Operator'})
               </button>
             )}
           </nav>
@@ -653,7 +954,7 @@ export default function App() {
               onClick={handleLockSession}
               className="py-1 whitespace-nowrap shrink-0 border-b-2 border-transparent text-amber-700"
             >
-              Kunci Akses
+              Keluar Sesi
             </button>
           )}
         </div>
@@ -675,28 +976,30 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>
                 {settings.googleSheetUrl
-                  ? `Google Sheets terhubung${settings.lastSyncedAt ? ` (${settings.lastSyncedAt})` : ''}`
+                  ? `Sinkron Cloud + Sheets${settings.lastSyncedAt ? ` (${settings.lastSyncedAt})` : ''}`
                   : isSampleMode
-                  ? 'Mode Data Simulasi'
-                  : 'Mode Data Lokal / Impor CSV'}
+                  ? 'Sinkron Cloud Real-Time (Mode Simulasi)'
+                  : 'Sinkron Cloud Real-Time'}
               </span>
               <span aria-hidden="true">·</span>
               <span>
                 {accessRole === 'admin'
-                  ? 'Akses: Admin Pengelola'
+                  ? `Akses: Admin (${firebaseUser?.email})`
                   : accessRole === 'petugas_gudang'
-                  ? 'Akses: Petugas Ruang Khusus'
+                  ? `Akses: Petugas Ruang Khusus (${firebaseUser?.email})`
+                  : accessRole === 'operator'
+                  ? `Akses: Operator (${staffOperatorNama || firebaseUser?.email})`
                   : 'Mode Publik (Hanya Baca)'}
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {settings.googleSheetUrl && (
+            {accessRole === 'admin' && settings.googleSheetUrl && (
               <button
                 type="button"
                 onClick={handleQuickRefresh}
-                disabled={quickSyncing}
+                disabled={quickSyncing || cloudBusy}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw
@@ -712,18 +1015,66 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Atur Spreadsheet &amp; Sandi</span>
+                <span>Atur Spreadsheet &amp; Tim</span>
               </button>
             )}
           </div>
         </section>
 
-        {/* Notice Banner when in Sample Simulation Mode OR Empty State */}
+        {/* Initial Cloud Activation Prompt for Admin when Cloud Config not yet created */}
+        {cloudConfigExists === false && accessRole === 'admin' && (
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 bg-blue-100 text-blue-700 rounded-lg shrink-0">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-blue-950">
+                  Cloud Database Terhubung — Pilih Langkah Inisialisasi Awal
+                </h2>
+                <p className="text-xs text-blue-900 mt-0.5 max-w-2xl">
+                  Database pusat sudah aktif dan siap menyinkronkan data ke semua perangkat. Pilih apakah ingin memuat data simulasi contoh, memindahkan data lama dari browser ini, atau langsung mulai kosong untuk data produksi.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {legacyLocalData.hasData && (
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={handleMigrateLegacyLocalToCloud}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                >
+                  Pindahkan Data Browser Lama ({legacyLocalData.records.length} lap.)
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={cloudBusy}
+                onClick={handleLoadSampleData}
+                className="px-3.5 py-2 text-xs font-medium text-blue-900 bg-white border border-blue-300 rounded-lg hover:bg-blue-100 disabled:opacity-60 cursor-pointer"
+              >
+                Muat Simulasi Contoh
+              </button>
+              <button
+                type="button"
+                disabled={cloudBusy}
+                onClick={handleInitializeEmptyCloud}
+                className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                Mulai Kosong (Produksi)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Notice Banner when in Sample Simulation Mode */}
         {isSampleMode && (
           <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
             <div>
-              <strong>Menampilkan Data Simulasi Contoh</strong> — Gunakan tampilan ini untuk melihat cara kerja rekap Senin–Jumat, sisa laci meja 10 keping, dan PDF.
-              {accessRole === 'publik' && ' Pengubahan atau pengosongan data hanya dapat dilakukan melalui Akses Petugas / Admin.'}
+              <strong>Menampilkan Data Simulasi Contoh (Cloud)</strong> — Gunakan tampilan ini untuk melihat cara kerja rekap Senin–Jumat, sisa laci meja 10 keping, dan PDF.
+              {accessRole === 'publik' &&
+                ' Pengubahan atau pengosongan data hanya dapat dilakukan melalui Akses Petugas / Admin.'}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {accessRole === 'admin' ? (
@@ -737,6 +1088,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    disabled={cloudBusy}
                     onClick={handleClearAllData}
                     className="px-3 py-1.5 font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
                   >
@@ -757,56 +1109,59 @@ export default function App() {
           </div>
         )}
 
-        {isEmptyDatabase && activeTab !== 'data-sumber' && (
-          <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Database Spreadsheet Masih Kosong
-              </h2>
-              <p className="text-xs text-slate-600 mt-1 max-w-2xl">
-                {accessRole === 'publik'
-                  ? 'Petugas pengelola blangko belum menghubungkan spreadsheet Google Form atau mencatat stok hibah.'
-                  : 'Hubungkan tautan CSV Google Sheets respons Google Form Anda, impor file CSV, atau catat stok Hibah Kemendagri & Amprah operator terlebih dahulu.'}
-              </p>
+        {isEmptyDatabase &&
+          activeTab !== 'data-sumber' &&
+          !(cloudConfigExists === false && accessRole === 'admin') && (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Database Cloud Masih Kosong
+                </h2>
+                <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                  {accessRole === 'publik'
+                    ? 'Admin belum menghubungkan spreadsheet Google Form atau mencatat stok hibah. Begitu Admin menyimpan data, seluruh perangkat akan otomatis menampilkan data terbaru.'
+                    : 'Hubungkan tautan CSV Google Sheets respons Google Form Anda, impor file CSV, atau catat stok Hibah Kemendagri & Amprah operator terlebih dahulu.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {accessRole === 'admin' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('data-sumber')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                    >
+                      Hubungkan Google Sheets / CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('stok-operator')}
+                      className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      Catat Stok Hibah &amp; Amprah
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={handleLoadSampleData}
+                      className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Muat Simulasi
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Masuk Petugas / Admin</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {accessRole === 'admin' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('data-sumber')}
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
-                  >
-                    Hubungkan Google Sheets / CSV
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('stok-operator')}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                  >
-                    Catat Stok Hibah &amp; Amprah
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLoadSampleData}
-                    className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
-                  >
-                    Muat Simulasi
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Masuk Petugas / Admin</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+          )}
 
         {/* Toast Notification */}
         {toastMessage && (
@@ -1204,7 +1559,7 @@ export default function App() {
           />
         )}
 
-        {/* TAB 3: STOK RUANG KHUSUS & MEJA OPERATOR (Protected: Petugas Gudang / Admin) */}
+        {/* TAB 3: STOK RUANG KHUSUS & MEJA OPERATOR (Protected: Staff / Petugas / Admin) */}
         {activeTab === 'stok-operator' && accessRole !== 'publik' && (
           <StockOperatorView
             stock={stockSnapshot}
@@ -1213,6 +1568,7 @@ export default function App() {
             knownOperators={knownOperators.map((o) => o.label)}
             ambangBatasMeja={settings.ambangBatasMeja}
             accessRole={accessRole}
+            staffOperatorNama={staffOperatorNama}
             securityConfig={securityConfig}
             onAddGrant={handleAddGrant}
             onDeleteGrant={handleDeleteGrant}
@@ -1229,10 +1585,11 @@ export default function App() {
             securityConfig={securityConfig}
             knownOperators={knownOperators.map((o) => o.label)}
             auditLogs={auditLogs}
-            onUpdateSettings={(patch) =>
-              setSettings((prev) => ({ ...prev, ...patch }))
-            }
-            onUpdateSecurityConfig={(next) => setSecurityConfig(next)}
+            staffInvites={staffInvites}
+            onSaveStaffInvite={handleSaveStaffInvite}
+            onDeleteStaffInvite={handleDeleteStaffInvite}
+            onUpdateSettings={handleUpdateSettings}
+            onUpdateSecurityConfig={handleUpdateSecurityConfig}
             onAddAuditLog={addAuditLog}
             onImportRecords={handleImportRecords}
             onSyncGoogleSheet={handleSyncGoogleSheet}
@@ -1248,32 +1605,11 @@ export default function App() {
       <AuthGateModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        securityConfig={securityConfig}
-        onSetupInitialPasswords={(nextCfg) => {
-          setSecurityConfig(nextCfg);
-          addAuditLog(
-            'Admin',
-            'Admin',
-            'Aktivasi Sandi Sistem',
-            'Kata sandi Admin dan Petugas Ruang Khusus Blangko diaktifkan'
-          );
-        }}
-        onUnlockSuccess={(role) => {
-          setAccessRole(role);
-          setAuthModalOpen(false);
-          addAuditLog(
-            role === 'admin' ? 'Admin' : 'Petugas Gudang',
-            role === 'admin' ? 'Admin' : 'Petugas Gudang',
-            'Masuk Akses Terlindungi',
-            `Membuka sesi ${role === 'admin' ? 'Admin' : 'Petugas Ruang Khusus'}`
-          );
-          if (role === 'admin') {
-            showToast('Akses Admin aktif: Sumber Data, Stok & Meja, dan Kelola Sandi terbuka.');
-          } else {
-            setActiveTab('stok-operator');
-            showToast('Akses Petugas Ruang Khusus aktif: menu Stok & Meja terbuka.');
-          }
-        }}
+        firebaseUser={firebaseUser}
+        accessRole={accessRole}
+        staffOperatorNama={staffOperatorNama}
+        unregisteredEmail={unregisteredEmail}
+        roleLoading={roleLoading}
       />
 
       <footer className="border-t border-slate-200 bg-white mt-8">
@@ -1296,7 +1632,7 @@ export default function App() {
                 onClick={handleLockSession}
                 className="text-amber-700 hover:text-amber-900 font-medium hover:underline cursor-pointer"
               >
-                Kunci Kembali ke Mode Publik
+                Keluar ke Mode Publik
               </button>
             )}
             <button

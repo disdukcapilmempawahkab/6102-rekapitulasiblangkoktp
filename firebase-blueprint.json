@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Public institutional settings, PDF KOP configuration, signer details, thresholds, and Google Sheets sync metadata.",
+      "type": "object",
+      "properties": {
+        "googleSheetUrl": { "type": "string", "maxLength": 1000 },
+        "lastSyncedAt": { "type": "string", "maxLength": 80 },
+        "kopPemerintah": { "type": "string", "maxLength": 150 },
+        "namaInstansi": { "type": "string", "maxLength": 150 },
+        "alamatInstansi": { "type": "string", "maxLength": 250 },
+        "kontakInstansi": { "type": "string", "maxLength": 250 },
+        "logoDataUrl": { "type": "string", "maxLength": 250000 },
+        "jabatanKepalaDinas": { "type": "string", "maxLength": 200 },
+        "namaKepalaDinas": { "type": "string", "maxLength": 150 },
+        "pangkatKepalaDinas": { "type": "string", "maxLength": 150 },
+        "nipKepalaDinas": { "type": "string", "maxLength": 80 },
+        "tampilkanPengelolaDiPdf": { "type": "boolean" },
+        "jabatanPengelolaBlangko": { "type": "string", "maxLength": 200 },
+        "namaPengelolaBlangko": { "type": "string", "maxLength": 150 },
+        "pangkatPengelolaBlangko": { "type": "string", "maxLength": 150 },
+        "nipPengelolaBlangko": { "type": "string", "maxLength": 80 },
+        "ambangBatasMeja": { "type": "integer" },
+        "ambangBatasGudang": { "type": "integer" },
+        "isSampleMode": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": [
+        "googleSheetUrl",
+        "kopPemerintah",
+        "namaInstansi",
+        "alamatInstansi",
+        "kontakInstansi",
+        "jabatanKepalaDinas",
+        "namaKepalaDinas",
+        "pangkatKepalaDinas",
+        "nipKepalaDinas",
+        "tampilkanPengelolaDiPdf",
+        "jabatanPengelolaBlangko",
+        "namaPengelolaBlangko",
+        "pangkatPengelolaBlangko",
+        "nipPengelolaBlangko",
+        "ambangBatasMeja",
+        "ambangBatasGudang",
+        "isSampleMode",
+        "isPublic",
+        "updatedAt",
+        "updatedByUid"
+      ]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Authorized Google account roster and role assignment managed by Admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "petugas_gudang", "operator"] },
+        "operatorNama": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "operatorNama",
+        "active",
+        "createdAt",
+        "updatedAt",
+        "updatedByUid"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "UID-keyed administrator document.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "createdAt", "updatedAt"]
+    },
+    "GrantStockRecord": {
+      "title": "GrantStockRecord",
+      "description": "Incoming KTP-el blanko stock intake into Ruang Khusus.",
+      "type": "object",
+      "properties": {
+        "tanggal": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "sumber": { "type": "string", "maxLength": 200 },
+        "nomorBeritaAcara": { "type": "string", "maxLength": 120 },
+        "jumlah": { "type": "integer" },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "isPublic": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tanggal",
+        "sumber",
+        "nomorBeritaAcara",
+        "jumlah",
+        "catatan",
+        "isPublic",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AmprahRecord": {
+      "title": "AmprahRecord",
+      "description": "Blanko draw taken by an operator from Ruang Khusus to their desk drawer.",
+      "type": "object",
+      "properties": {
+        "tanggal": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "operatorNama": { "type": "string", "maxLength": 120 },
+        "jumlah": { "type": "integer" },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "isPublic": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tanggal",
+        "operatorNama",
+        "jumlah",
+        "catatan",
+        "isPublic",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrintRecordPublic": {
+      "title": "PrintRecordPublic",
+      "description": "Publicly readable non-PII print report row synced from Google Form/CSV or manual entry.",
+      "type": "object",
+      "properties": {
+        "timestamp": { "type": "string", "maxLength": 60 },
+        "hasEmail": { "type": "boolean" },
+        "tanggalCetak": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "lokasiPelayanan": { "type": "string", "maxLength": 150 },
+        "operatorNama": { "type": "string", "maxLength": 120 },
+        "counts": { "type": "object" },
+        "berhasil": { "type": "integer" },
+        "gagal": { "type": "integer" },
+        "totalCetak": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "timestamp",
+        "hasEmail",
+        "tanggalCetak",
+        "lokasiPelayanan",
+        "operatorNama",
+        "counts",
+        "berhasil",
+        "gagal",
+        "totalCetak",
+        "isPublic",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrintRecordPrivate": {
+      "title": "PrintRecordPrivate",
+      "description": "Admin-only PII extension holding raw operator email address for a print record.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AppSecurityCredentials": {
+      "title": "AppSecurityCredentials",
+      "description": "Hashed PBKDF2-SHA256 verification credentials for secondary desk PINs.",
+      "type": "object",
+      "properties": {
+        "adminCredential": { "type": "object" },
+        "petugasGudangCredential": { "type": "object" },
+        "recoveryCredential": { "type": "object" },
+        "operatorCredentials": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["operatorCredentials", "updatedAt", "updatedByUid"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable security and inventory audit log entry.",
+      "type": "object",
+      "properties": {
+        "timestamp": { "type": "string", "maxLength": 60 },
+        "actor": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Admin", "Petugas Gudang", "Operator", "Sistem"] },
+        "action": { "type": "string", "maxLength": 120 },
+        "detail": { "type": "string", "maxLength": 400 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["timestamp", "actor", "role", "action", "detail", "actorUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Stores public dashboard settings (`public` document)."
+    },
+    "/staff_invites/{emailKey}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Stores Google email allowlist and role assignment for Admin, Petugas Ruang Khusus, and Operators."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Stores UID-mapped administrator accounts."
+    },
+    "/grants/{grantId}": {
+      "schema": { "$ref": "#/entities/GrantStockRecord" },
+      "description": "Stores incoming Kemendagri grant stock ledger."
+    },
+    "/amprah/{amprahId}": {
+      "schema": { "$ref": "#/entities/AmprahRecord" },
+      "description": "Stores operator blanko draw (amprah) transactions."
+    },
+    "/print_records/{recordId}": {
+      "schema": { "$ref": "#/entities/PrintRecordPublic" },
+      "description": "Stores public non-PII print report records."
+    },
+    "/print_records_private/{recordId}": {
+      "schema": { "$ref": "#/entities/PrintRecordPrivate" },
+      "description": "Stores Admin-only operator email PII associated with print_records."
+    },
+    "/app_security/{docId}": {
+      "schema": { "$ref": "#/entities/AppSecurityCredentials" },
+      "description": "Stores salted PBKDF2-SHA256 verification credentials for secondary counter PINs."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Stores immutable audit trail entries."
+    }
+  }
+}

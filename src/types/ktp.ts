@@ -127,7 +127,19 @@ export interface AuditLogEntry {
   detail: string;
 }
 
-export type AccessRole = 'publik' | 'petugas_gudang' | 'admin';
+export type StaffRole = 'admin' | 'petugas_gudang' | 'operator';
+
+export interface StaffInvite {
+  emailKey: string;
+  email: string;
+  displayName: string;
+  role: StaffRole;
+  operatorNama: string;
+  active: boolean;
+  updatedAt?: string;
+}
+
+export type AccessRole = 'publik' | StaffRole;
 
 export interface AppSettings {
   googleSheetUrl: string;

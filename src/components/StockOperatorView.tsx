@@ -29,6 +29,7 @@ interface StockOperatorViewProps {
   knownOperators: string[];
   ambangBatasMeja: number;
   accessRole: AccessRole;
+  staffOperatorNama?: string;
   securityConfig: SecurityConfig;
   onAddGrant: (grant: Omit<GrantStockRecord, 'id'>) => void;
   onDeleteGrant: (id: string) => void;
@@ -48,6 +49,8 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
   amprahList,
   knownOperators,
   ambangBatasMeja,
+  accessRole,
+  staffOperatorNama = '',
   securityConfig,
   onAddGrant,
   onDeleteGrant,
@@ -85,9 +88,14 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
   const [deletePass, setDeletePass] = useState('');
   const [deleteError, setDeleteError] = useState('');
 
+  const canManageGrants = accessRole === 'admin' || accessRole === 'petugas_gudang';
   const selectedOpKey = normalizeOperatorKey(ampOperator);
   const matchedOpCred = securityConfig.operatorCredentials.find(
     (c) => c.operatorKey === selectedOpKey
+  );
+  const ampRequiresPin = Boolean(matchedOpCred);
+  const grantRequiresPin = Boolean(
+    securityConfig.petugasGudangCredential || securityConfig.adminCredential
   );
 
   const verifyOperatorOrAdmin = async (
@@ -99,7 +107,14 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
       (c) => c.operatorKey === key
     );
 
-    if (opCred && (await verifyPassword(password, opCred.credential))) {
+    if (!opCred) {
+      return {
+        ok: true,
+        via: accessRole === 'admin' ? 'Admin' : 'Operator',
+      };
+    }
+
+    if (await verifyPassword(password, opCred.credential)) {
       return { ok: true, via: 'Operator' };
     }
 
@@ -107,24 +122,22 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
       return { ok: true, via: 'Admin' };
     }
 
-    if (!opCred) {
-      return {
-        ok: false,
-        via: 'Operator',
-        error: `Operator "${operatorNama}" belum memiliki kata sandi pribadi terdaftar. Minta Admin mendaftarkan sandi operator di menu Sumber Data, atau gunakan kata sandi Admin.`,
-      };
-    }
-
     return {
       ok: false,
       via: 'Operator',
-      error: `Kata sandi untuk operator "${operatorNama}" tidak sesuai.`,
+      error: `PIN / kata sandi untuk operator "${operatorNama}" tidak sesuai.`,
     };
   };
 
   const verifyPetugasOrAdmin = async (
     password: string
   ): Promise<{ ok: boolean; via: 'Petugas Gudang' | 'Admin' }> => {
+    if (!canManageGrants) {
+      return { ok: false, via: 'Petugas Gudang' };
+    }
+    if (!grantRequiresPin) {
+      return { ok: true, via: accessRole === 'admin' ? 'Admin' : 'Petugas Gudang' };
+    }
     if (await verifyPassword(password, securityConfig.petugasGudangCredential)) {
       return { ok: true, via: 'Petugas Gudang' };
     }
@@ -145,14 +158,14 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
       setAmpError('Isi tanggal, nama operator, dan jumlah keping (> 0) dengan benar.');
       return;
     }
-    if (!ampPassword) {
-      setAmpError('Masukkan kata sandi pribadi operator untuk memverifikasi pengambilan blangko.');
+    if (ampRequiresPin && !ampPassword) {
+      setAmpError('Masukkan PIN / kata sandi pribadi operator untuk memverifikasi pengambilan blangko.');
       return;
     }
 
     const auth = await verifyOperatorOrAdmin(cleanName, ampPassword);
     if (!auth.ok) {
-      setAmpError(auth.error || 'Verifikasi kata sandi gagal.');
+      setAmpError(auth.error || 'Verifikasi PIN gagal.');
       return;
     }
 
@@ -173,7 +186,7 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
     setAmpCatatan('');
     setAmpPassword('');
     setAmpSuccess(
-      `Pengambilan ${formatAngka(jumlah)} keping oleh ${cleanName} terverifikasi (${auth.via}).`
+      `Pengambilan ${formatAngka(jumlah)} keping oleh ${cleanName} tercatat (${auth.via}).`
     );
   };
 
@@ -182,21 +195,26 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
     setGrantError('');
     setGrantSuccess('');
 
+    if (!canManageGrants) {
+      setGrantError('Pencatatan stok Hibah masuk hanya untuk akun Google Petugas Ruang Khusus atau Admin.');
+      return;
+    }
+
     const jumlah = parseInt(grantJumlah, 10);
     if (!grantSumber.trim() || !grantTanggal || Number.isNaN(jumlah) || jumlah <= 0) {
       setGrantError('Isi tanggal terima, sumber hibah, dan jumlah keping (> 0).');
       return;
     }
-    if (!grantPassword) {
+    if (grantRequiresPin && !grantPassword) {
       setGrantError(
-        'Masukkan kata sandi Petugas Ruang Khusus Blangko untuk menyimpan stok hibah masuk.'
+        'Masukkan PIN verifikasi Petugas Ruang Khusus Blangko untuk menyimpan stok hibah masuk.'
       );
       return;
     }
 
     const auth = await verifyPetugasOrAdmin(grantPassword);
     if (!auth.ok) {
-      setGrantError('Kata sandi Petugas Ruang Khusus Blangko atau Admin tidak sesuai.');
+      setGrantError('PIN Petugas Ruang Khusus Blangko atau Admin tidak sesuai.');
       return;
     }
 
@@ -218,17 +236,28 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
     setGrantCatatan('');
     setGrantPassword('');
     setGrantSuccess(
-      `Stok masuk +${formatAngka(jumlah)} keping berhasil disimpan (${auth.via}).`
+      `Stok masuk +${formatAngka(jumlah)} keping berhasil disimpan ke Cloud (${auth.via}).`
     );
   };
+
+  const pendingDeleteRequiresPin =
+    pendingDelete?.type === 'amprah'
+      ? Boolean(
+          securityConfig.operatorCredentials.find(
+            (c) =>
+              c.operatorKey ===
+              normalizeOperatorKey(pendingDelete.item.operatorNama)
+          )
+        )
+      : grantRequiresPin;
 
   const handleConfirmDelete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingDelete) return;
     setDeleteError('');
 
-    if (!deletePass) {
-      setDeleteError('Masukkan kata sandi verifikasi terlebih dahulu.');
+    if (pendingDeleteRequiresPin && !deletePass) {
+      setDeleteError('Masukkan PIN verifikasi terlebih dahulu.');
       return;
     }
 
@@ -282,6 +311,8 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   };
+
+  const defaultAmpOp = ampOperator || staffOperatorNama;
 
   return (
     <div className="space-y-6">
@@ -520,7 +551,7 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
                 list="known-operators-amprah"
                 value={ampOperator}
                 onChange={(e) => setAmpOperator(e.target.value)}
-                placeholder="Contoh: Rizky Pratama"
+                placeholder={defaultAmpOp || 'Contoh: Rizky Pratama'}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -532,8 +563,8 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
               {ampOperator.trim() && (
                 <p className="text-[11px] mt-1 text-slate-500">
                   {matchedOpCred
-                    ? `Sandi pribadi terenkripsi untuk ${matchedOpCred.operatorNama} aktif.`
-                    : 'Sandi pribadi operator ini belum didaftarkan di Sumber Data (dapat diverifikasi Admin).'}
+                    ? `PIN verifikasi loket untuk ${matchedOpCred.operatorNama} aktif.`
+                    : 'Tersinkron langsung ke Cloud via akun Google Anda.'}
                 </p>
               )}
             </div>
@@ -549,19 +580,21 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
-            <div className="sm:col-span-2 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-medium text-slate-800 mb-1">
-                Kata Sandi Operator yang Bersangkutan (Wajib)
-              </label>
-              <input
-                type="password"
-                value={ampPassword}
-                onChange={(e) => setAmpPassword(e.target.value)}
-                placeholder="Masukkan PIN / kata sandi pribadi operator"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                required
-              />
-            </div>
+            {ampRequiresPin && (
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <label className="block text-xs font-medium text-slate-800 mb-1">
+                  PIN / Kata Sandi Operator yang Bersangkutan (Wajib)
+                </label>
+                <input
+                  type="password"
+                  value={ampPassword}
+                  onChange={(e) => setAmpPassword(e.target.value)}
+                  placeholder="Masukkan PIN / kata sandi pribadi operator"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  required
+                />
+              </div>
+            )}
           </div>
 
           {ampError && <p className="text-xs text-red-600">{ampError}</p>}
@@ -572,7 +605,7 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
               type="submit"
               className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              Verifikasi Sandi &amp; Simpan Amprah
+              {ampRequiresPin ? 'Verifikasi PIN & Simpan Amprah' : 'Simpan Amprah ke Cloud'}
             </button>
           </div>
         </form>
@@ -660,30 +693,38 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
-            <div className="sm:col-span-2 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-medium text-slate-800 mb-1">
-                Kata Sandi Petugas Ruang Khusus Blangko (Wajib)
-              </label>
-              <input
-                type="password"
-                value={grantPassword}
-                onChange={(e) => setGrantPassword(e.target.value)}
-                placeholder="Masukkan kata sandi Petugas Ruang Khusus / Admin"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                required
-              />
-            </div>
+            {grantRequiresPin && (
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <label className="block text-xs font-medium text-slate-800 mb-1">
+                  PIN Verifikasi Petugas Ruang Khusus Blangko (Wajib)
+                </label>
+                <input
+                  type="password"
+                  value={grantPassword}
+                  onChange={(e) => setGrantPassword(e.target.value)}
+                  placeholder="Masukkan PIN Petugas Ruang Khusus / Admin"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  required
+                />
+              </div>
+            )}
           </div>
 
+          {!canManageGrants && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+              Akun Google Anda berperan sebagai <strong>Operator Cetak</strong>. Pencatatan stok Hibah masuk hanya dibuka untuk akun <strong>Petugas Ruang Khusus</strong> atau <strong>Admin</strong>.
+            </p>
+          )}
           {grantError && <p className="text-xs text-red-600">{grantError}</p>}
           {grantSuccess && <p className="text-xs text-emerald-700 font-medium">{grantSuccess}</p>}
 
           <div className="flex justify-end">
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer"
+              disabled={!canManageGrants}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 transition-colors cursor-pointer"
             >
-              Verifikasi Sandi &amp; Simpan Hibah
+              {grantRequiresPin ? 'Verifikasi PIN & Simpan Hibah' : 'Simpan Hibah ke Cloud'}
             </button>
           </div>
         </form>
@@ -697,15 +738,17 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
         >
           <div className="text-xs text-amber-950">
             <div className="font-semibold">
-              Verifikasi Sandi untuk Menghapus{' '}
+              Konfirmasi Hapus{' '}
               {pendingDelete.type === 'amprah'
                 ? `Riwayat Amprah (${pendingDelete.item.operatorNama}, ${formatAngka(pendingDelete.item.jumlah)} keping)`
                 : `Riwayat Hibah (${pendingDelete.item.sumber}, ${formatAngka(pendingDelete.item.jumlah)} keping)`}
             </div>
             <div className="text-amber-800 mt-0.5">
-              {pendingDelete.type === 'amprah'
-                ? `Masukkan kata sandi pribadi ${pendingDelete.item.operatorNama} atau kata sandi Admin.`
-                : 'Masukkan kata sandi Petugas Ruang Khusus Blangko atau kata sandi Admin.'}
+              {pendingDeleteRequiresPin
+                ? pendingDelete.type === 'amprah'
+                  ? `Masukkan PIN pribadi ${pendingDelete.item.operatorNama} atau PIN Admin.`
+                  : 'Masukkan PIN Petugas Ruang Khusus Blangko atau PIN Admin.'
+                : 'Data akan dihapus permanen dari Cloud Database untuk semua perangkat.'}
             </div>
             {deleteError && (
               <div className="text-red-700 font-medium mt-1">{deleteError}</div>
@@ -713,15 +756,17 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <input
-              type="password"
-              value={deletePass}
-              onChange={(e) => setDeletePass(e.target.value)}
-              placeholder="Kata sandi verifikasi"
-              autoFocus
-              className="px-3 py-1.5 text-xs border border-amber-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-              required
-            />
+            {pendingDeleteRequiresPin && (
+              <input
+                type="password"
+                value={deletePass}
+                onChange={(e) => setDeletePass(e.target.value)}
+                placeholder="PIN verifikasi"
+                autoFocus
+                className="px-3 py-1.5 text-xs border border-amber-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                required
+              />
+            )}
             <button
               type="submit"
               className="px-3.5 py-1.5 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
@@ -858,18 +903,22 @@ export const StockOperatorView: React.FC<StockOperatorViewProps> = ({
                           +{formatAngka(g.jumlah)}
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPendingDelete({ type: 'grant', item: g });
-                              setDeletePass('');
-                              setDeleteError('');
-                            }}
-                            aria-label={`Hapus hibah ${g.sumber}`}
-                            className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canManageGrants ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPendingDelete({ type: 'grant', item: g });
+                                setDeletePass('');
+                                setDeleteError('');
+                              }}
+                              aria-label={`Hapus hibah ${g.sumber}`}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
                         </td>
                       </tr>
                     ))

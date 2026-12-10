@@ -11,7 +11,13 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { DEFAULT_LOGO_PATH, DEFAULT_SETTINGS } from '../data/sampleData';
-import { AppSettings, AuditLogEntry, PrintRecord, SecurityConfig } from '../types/ktp';
+import {
+  AppSettings,
+  AuditLogEntry,
+  PrintRecord,
+  SecurityConfig,
+  StaffInvite,
+} from '../types/ktp';
 import {
   generateGoogleFormCsvTemplate,
   parseGoogleFormSpreadsheet,
@@ -26,8 +32,13 @@ interface DataSourceViewProps {
   securityConfig: SecurityConfig;
   knownOperators: string[];
   auditLogs: AuditLogEntry[];
+  staffInvites: StaffInvite[];
+  onSaveStaffInvite: (
+    invite: Omit<StaffInvite, 'emailKey' | 'updatedAt'>
+  ) => Promise<void>;
+  onDeleteStaffInvite: (emailKey: string, email: string) => Promise<void>;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onUpdateSecurityConfig: (next: SecurityConfig) => void;
+  onUpdateSecurityConfig: (next: SecurityConfig) => Promise<void> | void;
   onAddAuditLog: (
     actor: string,
     role: AuditLogEntry['role'],
@@ -39,7 +50,7 @@ interface DataSourceViewProps {
   onLoadSampleData: () => void;
   onClearAllData: () => void;
   onExportBackupJson: () => void;
-  onImportBackupJson: (jsonText: string) => { ok: boolean; message: string };
+  onImportBackupJson: (jsonText: string) => Promise<{ ok: boolean; message: string }> | { ok: boolean; message: string };
   totalRecordsCount: number;
 }
 
@@ -48,6 +59,9 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
   securityConfig,
   knownOperators,
   auditLogs,
+  staffInvites,
+  onSaveStaffInvite,
+  onDeleteStaffInvite,
   onUpdateSettings,
   onUpdateSecurityConfig,
   onAddAuditLog,
@@ -90,17 +104,38 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
       setLogoError('File logo harus berupa gambar PNG atau JPG.');
       return;
     }
-    if (file.size > 1.5 * 1024 * 1024) {
-      setLogoError('Ukuran file logo maksimal 1,5 MB agar penyimpanan tetap ringan.');
+    if (file.size > 3 * 1024 * 1024) {
+      setLogoError('Ukuran file logo maksimal 3 MB.');
       return;
     }
     setLogoError('');
     const reader = new FileReader();
     reader.onload = () => {
-      const result = String(reader.result || '');
-      if (result.startsWith('data:image/')) {
-        onUpdateSettings({ logoDataUrl: result });
-      }
+      const rawDataUrl = String(reader.result || '');
+      if (!rawDataUrl.startsWith('data:image/')) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 220;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          onUpdateSettings({ logoDataUrl: rawDataUrl });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = canvas.toDataURL('image/png');
+        if (compressed.length > 240000) {
+          setLogoError('Logo terlalu besar setelah diproses. Pilih gambar PNG/JPG yang lebih ringkas.');
+          return;
+        }
+        onUpdateSettings({ logoDataUrl: compressed });
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
     e.target.value = '';
@@ -185,8 +220,8 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      const res = onImportBackupJson(String(reader.result || ''));
+    reader.onload = async () => {
+      const res = await onImportBackupJson(String(reader.result || ''));
       setImportFeedback({
         type: res.ok ? 'success' : 'error',
         text: res.message,
@@ -212,7 +247,7 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
           {(
             [
               { key: 'spreadsheet', label: 'Koneksi Spreadsheet & CSV' },
-              { key: 'keamanan', label: 'Keamanan & Kata Sandi' },
+              { key: 'keamanan', label: 'Keamanan, Tim & Sandi' },
               { key: 'pengaturan', label: 'Kop PDF & Cadangan' },
             ] as const
           ).map((tab) => (
@@ -241,6 +276,9 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
           securityConfig={securityConfig}
           knownOperators={knownOperators}
           auditLogs={auditLogs}
+          staffInvites={staffInvites}
+          onSaveStaffInvite={onSaveStaffInvite}
+          onDeleteStaffInvite={onDeleteStaffInvite}
           onUpdateSecurityConfig={onUpdateSecurityConfig}
           onAddAuditLog={onAddAuditLog}
         />
@@ -261,7 +299,7 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
                 Hubungkan Langsung ke Spreadsheet Google Form (Real-Time)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Berjalan 100% di browser tanpa server berbayar. Cukup publikasikan Google Sheets respons Anda ke format CSV.
+                Setelah disinkronkan oleh Admin, seluruh baris data langsung tersimpan ke Cloud Database pusat dan otomatis muncul di perangkat Kepala Dinas &amp; operator lain.
               </p>
             </div>
           </div>
@@ -962,7 +1000,7 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
               Cadangkan Data &amp; Mode Awal (Produksi Kosong vs Simulasi)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Saat ini tersimpan <strong>{totalRecordsCount}</strong> baris respons cetak di browser ini.
+              Saat ini tersimpan <strong>{totalRecordsCount}</strong> baris respons cetak di Cloud Database pusat.
             </p>
           </div>
 
@@ -1041,20 +1079,20 @@ export const DataSourceView: React.FC<DataSourceViewProps> = ({
 
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
           <h3 className="text-base font-semibold text-slate-900">
-            Arsitektur Akses Publik (Kepala Dinas) vs Akses Petugas
+            Arsitektur Sinkronisasi Cloud Real-Time &amp; Akses Tim
           </h3>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Saat tautan dibagikan ke Kepala Dinas atau staf lain (baik lokal kantor maupun lewat GitHub Pages), halaman selalu terbuka dalam <strong>Mode Publik (Read-Only)</strong>:
+            Seluruh data stok hibah, amprah meja operator, laporan cetak Google Form, dan pengaturan KOP PDF tersimpan terpusat di <strong>Cloud Firestore</strong> dan otomatis tersinkron secara real-time di semua perangkat:
           </p>
           <ul className="text-xs text-slate-600 space-y-1.5 list-disc list-inside leading-relaxed">
             <li>
-              <strong>Menu Publik Terbatas:</strong> Pengunjung publik hanya melihat menu <strong>Ringkasan</strong>, <strong>Rekap Laporan</strong>, dan tombol <strong>Unduh Laporan PDF</strong> tanpa menu edit/hapus.
+              <strong>Pemantauan Langsung Kepala Dinas:</strong> Saat tautan dibuka dari HP atau laptop atasan, tampilan terbuka dalam <strong>Mode Publik (Read-Only)</strong> dengan data langsung terbaru tanpa perlu login atau salin-tempel file.
             </li>
             <li>
-              <strong>Proteksi Berlapis:</strong> Menu <strong>Sumber Data</strong> hanya terbuka dengan Sandi Admin, <strong>Stok Hibah</strong> memerlukan Sandi Petugas Ruang Khusus, dan <strong>Amprah</strong> diverifikasi dengan sandi pribadi tiap operator.
+              <strong>Privasi Email Terjaga:</strong> Alamat email pelapor Google Form disembunyikan pada tampilan publik dan hanya dapat diakses oleh akun Admin terverifikasi.
             </li>
             <li>
-              <strong>Sesi Aman:</strong> Status login hanya disimpan di memori sementara tab browser—begitu halaman ditutup atau dimuat ulang, tampilan otomatis terkunci kembali ke Mode Publik.
+              <strong>Kontrol Akses Berbasis Akun Google:</strong> Pengubahan data memerlukan login Google resmi sesuai peran (<strong>Admin</strong>, <strong>Petugas Ruang Khusus</strong>, atau <strong>Operator Cetak</strong>) yang didaftarkan pada tab <em>Keamanan, Tim &amp; Sandi</em>.
             </li>
           </ul>
         </div>

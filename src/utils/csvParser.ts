@@ -410,8 +410,14 @@ export function parseGoogleFormSpreadsheet(rawText: string): ParseResult {
 
     const totalCetak = kategoriSum > 0 ? kategoriSum : berhasil + gagal;
 
+    const opSlug = operatorNama
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 36);
+
     records.push({
-      id: `gf-${r}-${tanggalCetak}-${operatorNama.toLowerCase().replace(/\s+/g, '-')}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `gf_${r}_${tanggalCetak}_${opSlug || 'opt'}`,
       timestamp: timestamp || `${tanggalCetak} 08:00:00`,
       email,
       tanggalCetak,
