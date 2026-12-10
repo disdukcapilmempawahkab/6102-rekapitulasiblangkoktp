@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: '/6102-rekapitulasiblangkoktp/',
     plugins: [
       react(),
       tailwindcss(),
