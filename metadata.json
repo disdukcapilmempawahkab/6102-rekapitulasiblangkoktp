@@ -1,0 +1,6 @@
+{
+  "name": "Rekap Blangko KTP-el — Disdukcapil Kab. Mempawah",
+  "description": "Sistem rekapitulasi cetak dan pemantauan stok real-time blangko KTP elektronik dari respons Google Form pada Dinas Kependudukan dan Pencatatan Sipil Kabupaten Mempawah.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
